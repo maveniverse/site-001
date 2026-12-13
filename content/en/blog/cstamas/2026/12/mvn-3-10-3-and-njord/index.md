@@ -15,7 +15,7 @@ projects:
 
 While ASF Maven 3.10.x line appeared, I was eager to upgrade. Still, as 3.10.0 and 3.10.1 were plagued by bugs the 
 affected Njord, I was not on a hurry. Maven 3.10.2 got fixed all related bugs, but I was waiting for 3.10.3 to bite the
-bullet. And time has come to bite the bullet. So, locally, in "production" I did use 3.10 line, but always avoided
+bullet. And time has come: while locally, I did use 3.10 line, but I always avoided
 it in "real situations" (like doing a release) until now.
 
 After I upgraded to Maven 3.10.3, and went to Maveniverse projects, I noticed annoying warnings emitted by Maven.
@@ -114,3 +114,127 @@ Still, my parent POM refers to same server ID in distribution management, in cas
 but with **different URL**. And this still triggers the warning in Maven.
 
 But how to get rid of this annoying warning?
+
+## What we want to avoid?
+
+Imagine following story: you have a long-running personal OSS project, that you started in the 2010s, and is still
+alive and kicking today. You always published to Central. But, when you started, you were onboarded onto OSSRH service.
+Later on, you wanted to try out something new, so you went over to Bintray, and it worked. But alas, Bintray
+got shut down, so you were forced for another migration, back to Sonatype services. But, as since then OSSRH got crowded,
+you ended up on OSS1. Then, OSSRH and OSS1 were sunset, as new service "Central Portal" was introduced.
+
+**All this time you were doing same thing, you were publishing to Central. What changed only is how, the service only.**
+
+Still, all the service migrations required from you to perform major parent POM rewrites, adding or removing profiles, 
+adding custom or proprietary plugins, using unwanted or even hacky plugins that meddle with your build. All this while
+you did the same thing during all these years. And, all these changes were reflected in your deployed POMs, adding
+no value (as those services are gone today) to consumers.
+
+Njord learned from this: it asks you to set up the "truth", where your project artifacts lands (usually Maven Central),
+and sidesteps the "how" question, as that is totally irrelevant. With Njord, you can set up your build, telling
+the same information in POM: "my artifacts with be available on Maven Central", while allows you to configure the "how"
+outside of your POM. You really should not modify your POM when you move from service A to service B to achieve same
+end-goal: publish somewhere.
+
+## The Realization
+
+So, after tinkering about this, I figured: Maveniverse parent POM is **wrong**. It does not tell the right thing.
+I publish releases to Maven Central, and snapshots to Sonatype provided Snapshot Repository. So why don't make I
+may parent tell exactly that? It ended in following change:
+
+```xml
+  <distributionManagement>
+    <repository>
+      <id>central</id>
+      <name>Maven Central</name>
+      <url>https://repo.maven.apache.org/maven2/</url>
+    </repository>
+    <snapshotRepository>
+      <id>sonatype-central-portal</id>
+      <name>Sonatype Central Portal</name>
+      <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+    </snapshotRepository>
+  </distributionManagement>
+```
+
+Now, my parent POM distribution management is right: it does tell what it needs to tell. My releases will be available 
+from Maven Central, and transient snapshots are available from Sonatype provided service (and, as Portal and Snapshots 
+use same auth, I kept same server ID for it).
+
+But, this does not work:
+
+```
+[ERROR] BUILD FAILURE
+```
+
+What happens? This is Njord bug filed as [issue #214](https://github.com/maveniverse/njord/issues/214). I did not 
+spend a lot of time tinkering about it, when I filed this issue originally. But it turned out that multiple users 
+were affected by the same problem. And then, Konrad came up with brilliant idea.
+
+Today, Njord is "triggered" by repository ID (configured repository ID makes Njord to in-flight create a local
+staging repository, that is initially empty). And this triggering caused Maven to suddenly end up with a Maven Central
+that is literally empty. At the moment it tried to reach `central`, it saw big emptiness.
+
+But what if Njord would know the "intent", for which the given repository is to be used? Well, Resolver 2 exposes 
+exactly that in new [intent](https://github.com/apache/maven-resolver/blob/maven-resolver-2.0.14/maven-resolver-api/src/main/java/org/eclipse/aether/repository/RemoteRepository.java#L251-L259) method. In essence, Njord could know, **when to overtake**, as figured by Konrad.
+This means we need new Njord release (currently will work with Resolver 1 too, as Konrad carefully uses reflection),
+but this also implies that "recommended setup" will only work with patched Njord and Maven 3.10+.
+
+## The Solution
+
+So, at the end, I am aiming for following configuration: Parent POM should declare distribution management as this:
+
+```xml
+  <distributionManagement>
+    <repository>
+      <id>central</id>
+      <name>Maven Central</name>
+      <url>https://repo.maven.apache.org/maven2/</url>
+    </repository>
+    <snapshotRepository>
+      <id>sonatype-central-portal</id>
+      <name>Sonatype Central Portal</name>
+      <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+    </snapshotRepository>
+  </distributionManagement>
+```
+
+and my settings should have entries like this:
+
+```xml
+    <server>
+      <id>central</id>
+      <configuration>
+        <njord.serviceRedirect>sonatype-central-portal</njord.serviceRedirect>
+      </configuration>
+    </server>
+
+    <server>
+      <id>sonatype-central-portal</id>
+      <aliases>
+        <alias>sonatype-cp</alias>
+        <alias>oss.sonatype.org</alias>
+        <alias>s01.oss.sonatype.org</alias>
+        <alias>sonatype-cp-service</alias>
+      </aliases>
+      <username>REDACTED</username>
+      <password>REDACTED</password>
+      <configuration>
+        <njord.publisher>sonatype-cp</njord.publisher>
+        <njord.releaseUrl>njord:template:release-sca</njord.releaseUrl>
+        <njord.snapshotUrl>njord:template:snapshot-sca</njord.snapshotUrl>
+      </configuration>
+      <repositoryOrigins>
+        <repositoryOrigin>https://central.sonatype.com</repositoryOrigin>
+      </repositoryOrigins>
+    </server>
+```
+
+## The Endgame
+
+As a consequence, this setup requires from Njord to know the remote repository intent. This intent is exposed only in
+Resolver 2. Hence, Njord is becoming Resolver 2-only library. This means, is usable only with Maven 3.10.x and 4.x
+lineage.
+
+And this completely aligned with my global strategy: I wanted anyway to "lift" all of Maveniverse to Resolver 2, to
+not spend any more time on today dead Resolver 1 and Maven 3.9 workarounds.
