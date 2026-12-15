@@ -242,3 +242,8 @@ Resolver 2-only library, usable only with the Maven 3.10.x and 4.x lineage.
 
 And this is completely aligned with my global strategy: I wanted anyway to "lift" all of Maveniverse to Resolver 2, and
 not spend any more time on the now-dead Resolver 1 and Maven 3.9 workarounds.
+
+## Post Scriptum (15th December)
+
+As Konrad pointed out, this setup needs more. It can work if you swap your settings per project that uses different service
+(Central Portal vs ASF, etc) only. So, this story does not ends here...
